@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Flow Image Automator</title>
+  <style>
+    /* ── Reset & Base ── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:        #0f0f1a;
+      --surface:   #1a1a2e;
+      --surface2:  #16213e;
+      --border:    #2a2a4a;
+      --accent:    #4f46e5;
+      --accent-h:  #6366f1;
+      --accent-g:  linear-gradient(135deg, #4f46e5, #7c3aed);
+      --success:   #10b981;
+      --warning:   #f59e0b;
+      --error:     #ef4444;
+      --text:      #e2e8f0;
+      --text-muted:#94a3b8;
+      --radius:    8px;
+    }
+
+    body {
+      width: 380px;
+      min-height: 420px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      font-size: 13px;
+      line-height: 1.5;
+      padding: 0 0 12px;
+      overflow-x: hidden;
+    }
+
+    /* ── Header ── */
+    .header {
+      background: var(--accent-g);
+      padding: 14px 16px 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .header-icon { font-size: 22px; }
+    .header-title {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+      color: #fff;
+    }
+    .header-sub {
+      font-size: 10px;
+      color: rgba(255,255,255,0.7);
+      margin-top: 1px;
+    }
+
+    /* ── Status badge ── */
+    .status-bar {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 16px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    .status-dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      flex-shrink: 0;
+      transition: background 0.3s;
+    }
+    .status-dot.idle    { background: var(--text-muted); }
+    .status-dot.running { background: var(--accent); animation: pulse 1.2s infinite; }
+    .status-dot.done    { background: var(--success); }
+    .status-dot.error   { background: var(--error); }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50%       { opacity: 0.5; transform: scale(1.3); }
+    }
+    .status-text { font-size: 11px; color: var(--text-muted); }
+
+    /* ── Warning box ── */
+    #warningBox {
+      margin: 10px 14px 0;
+      padding: 9px 12px;
+      background: rgba(245,158,11,0.12);
+      border: 1px solid rgba(245,158,11,0.4);
+      border-radius: var(--radius);
+      font-size: 11.5px;
+      color: var(--warning);
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+    }
+    #warningBox.hidden { display: none; }
+
+    /* ── Section / inner content ── */
+    .section { padding: 10px 14px 0; }
+
+    label {
+      display: block;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      margin-bottom: 5px;
+    }
+
+    textarea#promptInput {
+      width: 100%;
+      height: 155px;
+      resize: vertical;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      color: var(--text);
+      font-family: 'Consolas', 'Courier New', monospace;
+      font-size: 12px;
+      padding: 9px 11px;
+      line-height: 1.6;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+    textarea#promptInput:focus { border-color: var(--accent); }
+    textarea#promptInput::placeholder { color: var(--text-muted); opacity: 0.6; }
+
+    /* ── File upload ── */
+    .file-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 7px;
+    }
+    .file-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 12px;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      color: var(--text-muted);
+      font-size: 11px;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .file-btn:hover { border-color: var(--accent); color: var(--text); }
+    #fileInput { display: none; }
+    #promptCount {
+      margin-left: auto;
+      font-size: 11px;
+      color: var(--accent-h);
+      font-weight: 600;
+      background: rgba(99,102,241,0.12);
+      padding: 3px 9px;
+      border-radius: 20px;
+    }
+
+    /* ── Settings row ── */
+    .settings-row {
+      display: flex;
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .setting-item {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    input[type="number"], select {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      color: var(--text);
+      font-size: 12px;
+      padding: 6px 9px;
+      outline: none;
+      width: 100%;
+      transition: border-color 0.2s;
+    }
+    input[type="number"]:focus, select:focus { border-color: var(--accent); }
+    select option { background: var(--surface); }
+
+    /* ── Progress bar ── */
+    .progress-section { margin-top: 10px; }
+    .progress-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 5px;
+    }
+    .progress-counter {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .progress-pct {
+      font-size: 11px;
+      color: var(--accent-h);
+      font-weight: 600;
+    }
+    .progress-track {
+      height: 6px;
+      background: var(--surface);
+      border-radius: 3px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent-g);
+      border-radius: 3px;
+      transition: width 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    /* ── Log box ── */
+    #logBox {
+      margin-top: 9px;
+      height: 86px;
+      overflow-y: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 7px 10px;
+      font-family: 'Consolas', 'Courier New', monospace;
+      font-size: 10.5px;
+      color: var(--text-muted);
+      line-height: 1.6;
+    }
+    #logBox::-webkit-scrollbar { width: 4px; }
+    #logBox::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+    .log-entry { display: flex; gap: 6px; }
+    .log-time  { color: #4a4a7a; flex-shrink: 0; }
+    .log-msg   { color: var(--text-muted); }
+    .log-msg.success { color: var(--success); }
+    .log-msg.error   { color: var(--error); }
+
+    /* ── Buttons ── */
+    .btn-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .btn {
+      flex: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 9px 10px;
+      border: none;
+      border-radius: var(--radius);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s;
+      outline: none;
+    }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    .btn-primary {
+      background: var(--accent-g);
+      color: #fff;
+    }
+    .btn-primary:hover:not(:disabled) {
+      filter: brightness(1.15);
+      transform: translateY(-1px);
+      box-shadow: 0 4px 14px rgba(79,70,229,0.4);
+    }
+
+    .btn-stop {
+      background: rgba(239,68,68,0.15);
+      border: 1px solid rgba(239,68,68,0.35);
+      color: var(--error);
+    }
+    .btn-stop:hover:not(:disabled) {
+      background: rgba(239,68,68,0.25);
+    }
+
+    .btn-reset {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+    }
+    .btn-reset:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--text);
+    }
+
+    .btn-download {
+      width: 100%;
+      background: linear-gradient(135deg, #059669, #10b981);
+      color: #fff;
+      padding: 10px;
+    }
+    .btn-download:hover:not(:disabled) {
+      filter: brightness(1.1);
+      transform: translateY(-1px);
+      box-shadow: 0 4px 14px rgba(16,185,129,0.35);
+    }
+
+    /* ── Image count badge ── */
+    #imageCountBadge {
+      display: none;
+      font-size: 10px;
+      background: rgba(16,185,129,0.2);
+      color: var(--success);
+      padding: 2px 7px;
+      border-radius: 20px;
+      margin-left: 4px;
+    }
+    #imageCountBadge.visible { display: inline; }
+
+    .divider {
+      height: 1px;
+      background: var(--border);
+      margin: 10px 14px 0;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Header -->
+  <div class="header">
+    <span class="header-icon">🎨</span>
+    <div>
+      <div class="header-title">Flow Image Automator</div>
+      <div class="header-sub">Batch Generate &amp; Download</div>
+    </div>
+  </div>
+
+  <!-- Status bar -->
+  <div class="status-bar">
+    <div class="status-dot idle" id="statusDot"></div>
+    <span class="status-text" id="statusText">Idle</span>
+  </div>
+
+  <!-- Warning box -->
+  <div id="warningBox">
+    <span>⚠️</span>
+    <span>Google Flow tab must be open.<br>
+      Please open <a href="https://labs.google/fx/tools/flow" target="_blank" style="color:inherit;font-weight:600;">labs.google/fx/tools/flow</a> in a new tab.</span>
+  </div>
+
+  <!-- Prompt input -->
+  <div class="section">
+    <label for="promptInput">Prompt List (one per line)</label>
+    <textarea id="promptInput" placeholder="A futuristic city at sunset&#10;A cat wearing a space suit&#10;Abstract watercolor mountains"></textarea>
+
+    <div class="file-row">
+      <label class="file-btn" for="fileInput">
+        📂 Load .txt file
+      </label>
+      <input type="file" id="fileInput" accept=".txt" />
+      <span id="promptCount">0 prompts</span>
+    </div>
+  </div>
+
+  <!-- Settings -->
+  <div class="section">
+    <div class="settings-row">
+      <div class="setting-item">
+        <label for="waitTime">Wait Time (sec)</label>
+        <input type="number" id="waitTime" value="25" min="5" max="120" />
+      </div>
+      <div class="setting-item">
+        <label for="modelSelect">Model</label>
+        <select id="modelSelect">
+          <option value="default">Default Model</option>
+          <option value="fast">Fast</option>
+          <option value="quality">Quality</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <!-- Progress -->
+  <div class="section progress-section">
+    <div class="progress-header">
+      <span class="progress-counter" id="progressCounter">0 / 0</span>
+      <span class="progress-pct" id="progressPct">0%</span>
+    </div>
+    <div class="progress-track">
+      <div class="progress-fill" id="progressFill"></div>
+    </div>
+  </div>
+
+  <!-- Log box -->
+  <div class="section">
+    <div id="logBox">
+      <div class="log-entry">
+        <span class="log-time">--:--</span>
+        <span class="log-msg">Ready. Enter prompts and start.</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Control buttons -->
+  <div class="section">
+    <div class="btn-row">
+      <button class="btn btn-primary" id="btnStart">▶ Start</button>
+      <button class="btn btn-stop"    id="btnStop"  disabled>■ Stop</button>
+      <button class="btn btn-reset"   id="btnReset">↺ Reset</button>
+    </div>
+  </div>
+
+  <div class="divider"></div>
+
+  <!-- Download button -->
+  <div class="section" style="margin-top:10px;">
+    <button class="btn btn-download" id="btnDownload" disabled>
+      ⬇ Download All Generated Images
+      <span id="imageCountBadge"></span>
+    </button>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
