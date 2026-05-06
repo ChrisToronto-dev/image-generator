@@ -426,8 +426,16 @@ async function collectImage() {
 
   if (!imgs.length) throw new Error('Generated image not found in DOM.');
 
-  // Return the last (most recently added) image
-  return imgs[imgs.length - 1].src;
+  // Filter out images we've already collected
+  const newImgs = imgs.filter(img => !collectedImages.includes(img.src));
+
+  if (newImgs.length > 0) {
+    // Return the first uncollected image (Google Flow prepends new images to the top)
+    return newImgs[0].src;
+  }
+
+  // Fallback if all are somehow collected
+  return imgs[0].src;
 }
 
 // ── Messaging helpers ─────────────────────────────────────────────────────

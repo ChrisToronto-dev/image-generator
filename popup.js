@@ -206,9 +206,13 @@ chrome.runtime.onMessage.addListener((msg) => {
       break;
 
     case 'IMAGE_COLLECTED':
-      imageUrls.push(msg.url);
-      updateImageBadge();
-      addLog(`🖼 Image ${imageUrls.length} collected`, 'success');
+      if (!imageUrls.includes(msg.url)) {
+        imageUrls.push(msg.url);
+        updateImageBadge();
+        addLog(`🖼 Image ${imageUrls.length} collected`, 'success');
+      } else {
+        addLog(`⚠ Skipped duplicate image`, '');
+      }
       break;
 
     case 'DONE':
@@ -244,8 +248,7 @@ async function downloadAllImages() {
   addLog(`📦 Creating ZIP... (${imageUrls.length} images)`);
 
   try {
-    // Dynamically load JSZip from CDN
-    const JSZip = await loadJSZip();
+    // Use bundled JSZip
     const zip   = new JSZip();
 
     for (let i = 0; i < imageUrls.length; i++) {
@@ -284,17 +287,7 @@ async function downloadAllImages() {
   }
 }
 
-/** Dynamically load JSZip from CDN and return the constructor */
-function loadJSZip() {
-  return new Promise((resolve, reject) => {
-    if (window.JSZip) { resolve(window.JSZip); return; }
-    const script = document.createElement('script');
-    script.src = 'https://cdn.jsdelivr.net/npm/jszip@3/dist/jszip.min.js';
-    script.onload  = () => resolve(window.JSZip);
-    script.onerror = () => reject(new Error('Failed to load JSZip CDN'));
-    document.head.appendChild(script);
-  });
-}
+
 
 // ── Utility ────────────────────────────────────────────────────────────────
 

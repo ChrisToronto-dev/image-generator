@@ -3,10 +3,15 @@
   "name": "Flow Image Automator",
   "version": "1.0.0",
   "description": "Batch generate and download images using Google Flow",
-  "permissions": ["activeTab", "scripting", "downloads", "storage"],
+  "permissions": ["sidePanel", "activeTab", "scripting", "downloads", "storage"],
   "host_permissions": ["https://labs.google/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "popup.html"
+  },
   "action": {
-    "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
