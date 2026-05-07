@@ -162,6 +162,7 @@ btnStart.addEventListener('click', async () => {
       prompts:  prompts,
       waitTime: waitTime,
       model:    modelSelect.value,
+      tabId:    flowTabId,
     });
   } catch (err) {
     addLog(`❌ Failed to send to content.js: ${err.message}`, 'error');

@@ -22,6 +22,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ ok: false, reason: 'Already running' });
       return;
     }
+    // Store tabId for CDP trusted click (sent from popup.js)
+    if (msg.tabId) {
+      window.__flowAutomatorTabId = msg.tabId;
+    }
     runAutomation(msg.prompts, msg.waitTime || 25);
     sendResponse({ ok: true });
   }
@@ -61,13 +65,18 @@ async function runAutomation(prompts, waitTime) {
       await clickGenerateButton();
 
       sendProgress(i, prompts.length, `[${i + 1}/${prompts.length}] Waiting for image generation... (max ${waitTime}s)`);
-      await waitForImageGeneration(waitTime);
+      const newImageUrl = await waitForImageGeneration(waitTime);
 
       sendProgress(i, prompts.length, `[${i + 1}/${prompts.length}] Collecting image...`);
-      const url = await collectImage();
+      // Prefer the URL from MutationObserver; fall back to DOM scan
+      const url = newImageUrl || await collectImage();
 
-      collectedImages.push(url);
-      sendImageCollected(url);
+      if (!collectedImages.includes(url)) {
+        collectedImages.push(url);
+        sendImageCollected(url);
+      } else {
+        sendLog('⚠ Duplicate image skipped (same URL as previous)');
+      }
 
       // Cool-down before next prompt
       await sleep(1500);
@@ -87,7 +96,10 @@ async function runAutomation(prompts, waitTime) {
 
 /**
  * Inject text into the Flow prompt input field.
- * Uses the React native setter trick to bypass synthetic events.
+ * Uses ClipboardEvent paste for Slate.js (which correctly updates Slate's
+ * internal React state), and native setter for textarea/input elements.
+ * NOTE: CDP is NOT used here because Input.insertText only updates the DOM,
+ * not Slate's internal state, causing "enter a prompt" errors.
  */
 async function injectPrompt(text) {
   const el = findPromptElement();
@@ -111,124 +123,200 @@ async function injectPrompt(text) {
     el.dispatchEvent(new Event('change', { bubbles: true }));
 
   } else {
-    // ── Slate.js injection ───────────────────────────────────────────────
-    // DO NOT use document.execCommand('insertText'). It mutates the DOM directly,
-    // placing text inside the `data-slate-zero-width` placeholder node, but
-    // Slate's internal React state ignores it, leaving the Generate button disabled.
-    // Instead, we MUST simulate the events Slate listens to (paste / beforeinput).
-
-    // Step 1: Activate editor and focus
+    // ── Slate.js injection via paste event ─────────────────────────────
+    // Slate's onPaste handler reads the DataTransfer and updates its
+    // internal state correctly, unlike CDP Input.insertText.
     el.click();
     el.focus();
     await sleep(200);
 
-    // Step 2: Simulate a native Paste event. Slate's React onPaste handler
-    // intercepts this, reads the DataTransfer, and securely updates its state.
+    // Clear existing content via CDP Select All + Backspace (trusted)
+    await clearEditorViaCDP();
+    await sleep(300);
+
+    // Re-focus after clearing
+    el.click();
+    el.focus();
+    await sleep(200);
+
     const dt = new DataTransfer();
     dt.setData('text/plain', text);
     const pasteEvent = new ClipboardEvent('paste', {
       clipboardData: dt,
       bubbles: true,
-      cancelable: true
+      cancelable: true,
+      composed: true,
     });
     el.dispatchEvent(pasteEvent);
     sendLog('Slate: paste event dispatched');
-    await sleep(200);
+    await sleep(300);
 
-    // Step 3: Check if Slate updated the DOM properly (zero-width node should be gone
-    // or text should be inside a data-slate-string node).
+    // Verify Slate accepted the paste
     if (!el.innerHTML.includes('data-slate-string="true"')) {
-      sendLog('Slate: paste failed, trying beforeinput event fallback');
-      
-      // Fallback: Simulate typing via beforeinput (React 17+ native event for inputs)
-      const beforeInputEvent = new InputEvent('beforeinput', {
+      sendLog('Slate: paste may have failed, trying beforeinput fallback');
+      el.dispatchEvent(new InputEvent('beforeinput', {
         inputType: 'insertText',
         data: text,
         bubbles: true,
-        cancelable: true
-      });
-      el.dispatchEvent(beforeInputEvent);
-
-      // And a standard input event just in case
+        cancelable: true,
+        composed: true,
+      }));
       el.dispatchEvent(new InputEvent('input', {
         inputType: 'insertText',
         data: text,
         bubbles: true,
+        composed: true,
       }));
     }
   }
 
-  // Final reconciliation delay
+  // Wait for Slate to reconcile
   await sleep(500);
+}
+
+/**
+ * Clear the Slate editor content using CDP Ctrl+A + Backspace.
+ * This ensures the editor is empty before injecting new text.
+ */
+async function clearEditorViaCDP() {
+  return new Promise((resolve) => {
+    // Select All
+    chrome.runtime.sendMessage({ action: 'TRUSTED_SELECT_ALL' }, () => {
+      setTimeout(() => {
+        // Backspace to delete selected text
+        chrome.runtime.sendMessage({ action: 'TRUSTED_BACKSPACE' }, () => {
+          resolve();
+        });
+      }, 100);
+    });
+  });
 }
 
 
 // ── clickGenerateButton ────────────────────────────────────────────────────
 
 /**
- * Find and click the Generate / Submit button in Google Flow.
- *
- * Strategy:
- *  1. Find the prompt textarea
- *  2. Walk up the DOM to find its form/container
- *  3. Look for the nearest enabled button in that container
- *  4. Fallback: send Enter keypress on the textarea (most prompt UIs accept this)
+ * Send a trusted click via CDP (Chrome DevTools Protocol).
+ * The background service worker uses chrome.debugger to dispatch
+ * Input.dispatchMouseEvent, which produces isTrusted: true events.
  */
-async function clickGenerateButton() {
-  // Wait up to 2 seconds for the generate button to become enabled
-  // (Slate updates the button state after it processes the input)
-  const generateBtn = await waitForGenerateButton(2000);
+async function trustedClickViaBackground(element) {
+  const rect = element.getBoundingClientRect();
+  const x = Math.round(rect.left + rect.width / 2);
+  const y = Math.round(rect.top + rect.height / 2);
 
-  if (generateBtn) {
-    sendLog('Clicked generate button (arrow_forward)');
-    generateBtn.click();
-    await sleep(500);
-    return;
-  }
+  sendLog(`Sending trusted CDP click at (${x}, ${y})`);
 
-  // Fallback: find arrow_forward button even if disabled, and click it anyway
-  const allBtns = Array.from(document.querySelectorAll('button'));
-  const anyArrow = allBtns.find(btn => {
-    if (!btn.offsetParent) return false;
-    const iconEl = btn.querySelector('i');
-    return iconEl && iconEl.textContent.trim() === 'arrow_forward';
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage(
+      { action: 'TRUSTED_CLICK', tabId: getCurrentTabId(), x, y },
+      (response) => {
+        if (chrome.runtime.lastError) {
+          sendLog('CDP click message error: ' + chrome.runtime.lastError.message);
+          resolve(false);
+        } else if (response && response.ok) {
+          sendLog('CDP trusted click dispatched successfully');
+          resolve(true);
+        } else {
+          sendLog('CDP click failed: ' + (response?.error || 'unknown'));
+          resolve(false);
+        }
+      }
+    );
   });
-  if (anyArrow) {
-    sendLog('Found generate button (might be disabled) -> trying click');
-    anyArrow.click();
-    await sleep(500);
-    return;
-  }
-
-  // Last resort: Enter key on the prompt element
-  const inputEl = findPromptElement();
-  if (inputEl) {
-    sendLog('Enter 키 fallback');
-    inputEl.dispatchEvent(new KeyboardEvent('keydown', {
-      bubbles: true, key: 'Enter', code: 'Enter', keyCode: 13,
-    }));
-    await sleep(500);
-    return;
-  }
-
-  throw new Error('Generate button not found.');
 }
 
 /**
- * Wait up to `timeoutMs` for the arrow_forward generate button to be enabled.
+ * Send a trusted Enter key via CDP.
  */
-function waitForGenerateButton(timeoutMs) {
+async function trustedEnterViaBackground() {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage(
+      { action: 'TRUSTED_ENTER', tabId: getCurrentTabId() },
+      (response) => {
+        if (chrome.runtime.lastError) {
+          resolve(false);
+        } else {
+          resolve(response && response.ok);
+        }
+      }
+    );
+  });
+}
+
+/** Get the current tab ID by asking the background */
+function getCurrentTabId() {
+  // Content scripts don't have direct access to tab ID,
+  // but we stored it from the START message
+  return window.__flowAutomatorTabId || 0;
+}
+
+/**
+ * Find and click the Generate / Submit button in Google Flow.
+ * Uses CDP for trusted (isTrusted: true) clicks.
+ */
+async function clickGenerateButton() {
+  const inputEl = findPromptElement();
+  const generateBtn = await waitForGenerateButton(2000, inputEl);
+
+  if (!generateBtn) {
+    throw new Error('Generate button not found.');
+  }
+
+  sendLog('Attempting trusted CDP click on generate button...');
+
+  // Primary: CDP trusted click
+  const success = await trustedClickViaBackground(generateBtn);
+
+  if (!success) {
+    // Fallback: try Enter key via CDP
+    sendLog('CDP click failed, trying trusted Enter key...');
+    if (inputEl) {
+      inputEl.focus();
+      await sleep(100);
+    }
+    const enterOk = await trustedEnterViaBackground();
+    if (!enterOk) {
+      // Last resort: plain DOM click (unlikely to work but try anyway)
+      sendLog('CDP Enter failed, trying plain DOM click fallback');
+      generateBtn.click();
+    }
+  }
+
+  await sleep(500);
+}
+
+/**
+ * Wait up to `timeoutMs` for the generate button to be enabled.
+ */
+function waitForGenerateButton(timeoutMs, inputEl) {
   return new Promise(resolve => {
     const deadline = Date.now() + timeoutMs;
 
     function check() {
-      const btns = Array.from(document.querySelectorAll('button'));
-      const btn = btns.find(b => {
-        if (b.disabled || !b.offsetParent) return false;
-        const icon = b.querySelector('i');
-        return icon && icon.textContent.trim() === 'arrow_forward';
+      if (inputEl) {
+        const btn = findNearbySubmitButton(inputEl, false);
+        if (btn) {
+          resolve(btn);
+          return;
+        }
+      }
+      
+      // Global fallback if findNearby fails completely
+      const allBtns = Array.from(document.querySelectorAll('button, [role="button"]'));
+      const btn = allBtns.find(b => {
+        if (b.disabled || b.getAttribute('aria-disabled') === 'true' || !isVisible(b)) return false;
+        const icon = b.querySelector('i, span');
+        // Match the provided DOM snippet: <span style="...">만들기</span> or <i ...>arrow_forward</i>
+        const txt = (icon?.textContent || b.textContent || '').trim();
+        return ['arrow_forward', 'send', 'start', 'auto_awesome', '만들기', 'create'].some(k => txt.includes(k));
       });
-      if (btn) { resolve(btn); return; }
+      
+      if (btn) {
+        resolve(btn);
+        return;
+      }
+
       if (Date.now() >= deadline) { resolve(null); return; }
       setTimeout(check, 100);
     }
@@ -241,10 +329,16 @@ function waitForGenerateButton(timeoutMs) {
 /**
  * Return the prompt textarea/contenteditable element if present.
  */
+function isVisible(el) {
+  if (!el) return false;
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
 function findPromptElement() {
   // Priority 1: Slate.js editor (Google Flow uses Slate)
   const slateEl = document.querySelector('[data-slate-editor="true"]');
-  if (slateEl && slateEl.offsetParent) {
+  if (slateEl && isVisible(slateEl)) {
     sendLog('입력창 발견: Slate.js 에디터');
     return slateEl;
   }
@@ -253,7 +347,7 @@ function findPromptElement() {
   const candidates = Array.from(document.querySelectorAll(
     'textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'
   )).filter(el => {
-    if (!el.offsetParent) return false;
+    if (!isVisible(el)) return false;
     const rect = el.getBoundingClientRect();
     return rect.width > 80 && rect.height > 10;
   });
@@ -275,25 +369,27 @@ function findPromptElement() {
  * closest sibling or ancestor button that looks like a submit button.
  * Flow's UI typically places the send button right next to the textarea.
  */
-function findNearbySubmitButton(inputEl) {
-  // Walk up max 6 levels
+function findNearbySubmitButton(inputEl, includeDisabled = false) {
+  // Walk up max 10 levels
   let node = inputEl;
-  for (let depth = 0; depth < 6; depth++) {
+  for (let depth = 0; depth < 10; depth++) {
     node = node.parentElement;
     if (!node || node === document.body) break;
 
     let buttons;
     try {
-      buttons = Array.from(node.querySelectorAll('button'));
+      buttons = Array.from(node.querySelectorAll('button, [role="button"]'));
     } catch (_) { continue; }
 
-    // Filter out disabled buttons and destructive buttons (delete/close icons)
+    // Filter out destructive buttons (delete/close icons) and disabled buttons if requested
     const candidates = buttons.filter(btn => {
-      if (btn.disabled) return false;
+      if (!isVisible(btn)) return false;
+      if (!includeDisabled && (btn.disabled || btn.getAttribute('aria-disabled') === 'true')) return false;
+      
       const label = (btn.getAttribute('aria-label') || '').toLowerCase();
       const text  = (btn.innerText || '').toLowerCase();
       // Exclude buttons that are clearly navigation/delete/close
-      const excluded = ['delete', 'close', 'edit', '삭제', '닫기', '수정', 'cancel', '취소', 'new project', '새 프로젝트'];
+      const excluded = ['delete', 'close', 'edit', '삭제', '닫기', '수정', 'cancel', '취소', 'new project', '새 프로젝트', 'clear'];
       if (excluded.some(x => label.includes(x) || text.includes(x))) return false;
       return true;
     });
@@ -305,10 +401,12 @@ function findNearbySubmitButton(inputEl) {
 
     if (candidates.length > 1) {
       // Prefer a button with a send/arrow icon text (material icons)
-      const iconNames = ['send', 'arrow_forward', 'play_arrow', 'chevron_right', 'east', 'publish', 'start'];
+      const iconNames = ['send', 'arrow_forward', 'play_arrow', 'chevron_right', 'east', 'publish', 'start', 'auto_awesome'];
       const iconBtn = candidates.find(btn => {
-        const iconEl = btn.querySelector('i');
-        return iconEl && iconNames.some(name => iconEl.textContent?.trim() === name);
+        const iconEl = btn.querySelector('i, span, svg');
+        return iconEl && (
+          iconNames.some(name => iconEl.textContent?.trim() === name || (iconEl.innerHTML && iconEl.innerHTML.includes(name)))
+        );
       });
       if (iconBtn) return iconBtn;
 
